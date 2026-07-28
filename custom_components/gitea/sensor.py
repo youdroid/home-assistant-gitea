@@ -37,9 +37,25 @@ ATTR_LAST_ISSUE_LINK = "Last Issue Link"
 ATTR_LAST_ISSUE_STATE = "Last Issue Status"
 ATTR_LAST_ISSUE_TITLE = "Last Issue Title"
 ATTR_ALL_ISSUES = "All Issues"
-
+ATTR_OPEN_PULLS = "Open pull requests"
+ATTR_LAST_PULL_LINK = "Last Pull Request Link"
+ATTR_LAST_PULL_STATE = "Last Pull Request Status"
+ATTR_LAST_PULL_TITLE = "Last Pull Request Title"
+ATTR_ALL_PULLS = "All Pull Requests"
+ATTR_TOTAL_RUNS = "Action runs"
+ATTR_LAST_RUN_LINK = "Last Action Run Link"
+ATTR_LAST_RUN_STATE = "Last Action Run Status"
+ATTR_LAST_RUN_CONCLUSION = "Last Action Run Conclusion"
+ATTR_LAST_RUN_TITLE = "Last Action Run Title"
+ATTR_ALL_RUNS = "All Action Runs"
+ACTION_RUNS_LIMIT = 10
+PULLS_LIMIT = 30
 
 URL_ISSUE = "/issues?state=all"
+URL_PULL_OPEN = "/pulls?state=open&sort=recentupdate&limit={0}".format(PULLS_LIMIT)
+URL_PULL_RECENT = "/pulls?state=all&sort=recentupdate&limit={0}".format(PULLS_LIMIT)
+URL_ACTION_RUN = "/actions/runs?limit={0}".format(ACTION_RUNS_LIMIT)
+URL_ACTION_TASK = "/actions/tasks?limit={0}".format(ACTION_RUNS_LIMIT)
 
 
 REPO_SCHEMA = vol.Schema(
@@ -99,6 +115,17 @@ class GiteaSensor(Entity):
         issue_link=None,
         issue_state=None,
         all_issues=None,
+        open_pulls_count=None,
+        pull_title=None,
+        pull_link=None,
+        pull_state=None,
+        all_pulls=None,
+        total_runs_count=None,
+        run_title=None,
+        run_link=None,
+        run_state=None,
+        run_conclusion=None,
+        all_runs=None,
     ):
         self._state = None
         self.token = token
@@ -123,6 +150,17 @@ class GiteaSensor(Entity):
         self.issue_link = issue_link
         self.issue_state = issue_state
         self.all_issues = all_issues
+        self.open_pulls_count = open_pulls_count
+        self.pull_title = pull_title
+        self.pull_link = pull_link
+        self.pull_state = pull_state
+        self.all_pulls = all_pulls
+        self.total_runs_count = total_runs_count
+        self.run_title = run_title
+        self.run_link = run_link
+        self.run_state = run_state
+        self.run_conclusion = run_conclusion
+        self.all_runs = all_runs
 
     @property
     def name(self):
@@ -161,6 +199,17 @@ class GiteaSensor(Entity):
             ATTR_LAST_ISSUE_STATE: self.issue_state,
             ATTR_LAST_ISSUE_TITLE: self.issue_title,
             ATTR_ALL_ISSUES: self.all_issues,
+            ATTR_OPEN_PULLS: self.open_pulls_count,
+            ATTR_LAST_PULL_LINK: self.pull_link,
+            ATTR_LAST_PULL_STATE: self.pull_state,
+            ATTR_LAST_PULL_TITLE: self.pull_title,
+            ATTR_ALL_PULLS: self.all_pulls,
+            ATTR_TOTAL_RUNS: self.total_runs_count,
+            ATTR_LAST_RUN_LINK: self.run_link,
+            ATTR_LAST_RUN_STATE: self.run_state,
+            ATTR_LAST_RUN_CONCLUSION: self.run_conclusion,
+            ATTR_LAST_RUN_TITLE: self.run_title,
+            ATTR_ALL_RUNS: self.all_runs,
         }
         return attrs
 
@@ -182,6 +231,74 @@ class GiteaSensor(Entity):
         self._state = infos["default_branch"]
         self.watcher = infos["watchers_count"]
         self.updated_at = infos["updated_at"]
+        open_pulls = self.api_call(self.generate_url(URL_PULL_OPEN))
+        open_pulls = open_pulls if isinstance(open_pulls, list) else []
+        recent_pulls = self.api_call(self.generate_url(URL_PULL_RECENT))
+        recent_pulls = recent_pulls if isinstance(recent_pulls, list) else []
+        self.open_pulls_count = infos.get("open_pr_counter", len(open_pulls))
+
+        # Every open pull request first, then recently touched ones to fill up
+        seen = set()
+        pulls = []
+        for pull in open_pulls + recent_pulls:
+            if pull["number"] not in seen:
+                seen.add(pull["number"])
+                pulls.append(pull)
+
+        pulls_tab = []
+        for pull in pulls[:PULLS_LIMIT]:
+            card_items = {}
+            card_items["id"] = pull["id"]
+            card_items["number"] = pull["number"]
+            card_items["state"] = pull["state"]
+            card_items["title"] = pull["title"]
+            card_items["url"] = pull["html_url"]
+            card_items["merged"] = pull["merged"]
+            pulls_tab.append(card_items)
+
+        self.all_pulls = json.dumps(pulls_tab)
+
+        # "Last" is the most recent activity across every state, fix that
+        latest = (recent_pulls or open_pulls or [None])[0]
+        self.pull_link = latest["html_url"] if latest else None
+        self.pull_state = latest["state"] if latest else None
+        self.pull_title = latest["title"] if latest else None
+
+        runs = self.api_call(self.generate_url(URL_ACTION_RUN))
+        if not isinstance(runs, dict) or "workflow_runs" not in runs:
+            # Gitea < 1.24 serves the same payload from /actions/tasks
+            runs = self.api_call(self.generate_url(URL_ACTION_TASK))
+        if not isinstance(runs, dict):
+            runs = {}
+
+        runs_tab = []
+        entries = runs.get("workflow_runs") or []
+        self.total_runs_count = runs.get("total_count", len(entries))
+        if entries:
+            self.run_link = entries[0].get("html_url") or entries[0].get("url")
+            self.run_state = entries[0].get("status")
+            self.run_conclusion = entries[0].get("conclusion")
+            self.run_title = entries[0].get("display_title") or entries[0].get("name")
+
+            for run in entries:
+                card_items = {}
+                card_items["id"] = run.get("id")
+                card_items["number"] = run.get("run_number")
+                card_items["title"] = run.get("display_title") or run.get("name")
+                card_items["status"] = run.get("status")
+                card_items["conclusion"] = run.get("conclusion")
+                card_items["event"] = run.get("event")
+                card_items["branch"] = run.get("head_branch")
+                card_items["workflow"] = run.get("path") or run.get("workflow_id")
+                card_items["url"] = run.get("html_url") or run.get("url")
+                runs_tab.append(card_items)
+        else:
+            self.run_link = None
+            self.run_state = None
+            self.run_conclusion = None
+            self.run_title = None
+
+        self.all_runs = json.dumps(runs_tab)
 
         if infos["open_issues_count"] != 0:
             issues_tab = []
