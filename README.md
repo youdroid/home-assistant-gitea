@@ -1,6 +1,8 @@
+
+
 # Gitea repository tracker
 
-Home Assistant component to feed Home Assistant component to feed all your repositories on Gitea.
+Home Assistant component to track all your repositories on Gitea.
 
 ## Installation
 1. Install this component by copying [these files](https://github.com/youdroid/home-assistant-gitea/tree/master/custom_components/gitea) to `custom_components/gitea/`.
